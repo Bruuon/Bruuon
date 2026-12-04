@@ -2,6 +2,12 @@ import type { Cell } from "./types";
 
 // ─── GraphQL API (primary method, requires token) ──────────────────────
 
+type GraphQLError = {
+  message: string;
+  type?: string;
+  extensions?: { code?: string };
+};
+
 type GraphQLRes = {
   data?: {
     user: {
@@ -17,19 +23,35 @@ type GraphQLRes = {
           }[];
         };
       };
-    };
+    } | null;
   };
-  errors?: { message: string }[];
+  errors?: GraphQLError[];
 };
 
-/**
- * Fetch contribution data using GitHub's GraphQL API.
- * Requires a personal access token with `user:read` scope.
- */
+const isPermissionError = (error: GraphQLError): boolean => {
+  const codes = [error.type, error.extensions?.code];
+  const accessCode = /^(FORBIDDEN|UNAUTHENTICATED|UNAUTHORIZED|INSUFFICIENT_SCOPES)$/i;
+  const message = error.message.toLowerCase();
+  const accessMessages = [
+    "bad credentials",
+    "resource not accessible",
+    "requires authentication",
+    "insufficient scopes",
+    "not been granted the required scopes",
+  ];
+  return codes.some((code) => code && accessCode.test(code))
+    || accessMessages.some((phrase) => message.includes(phrase));
+};
+
 export const fetchContributions = async (
   username: string,
-  githubToken: string,
+  githubToken?: string,
 ): Promise<Cell[]> => {
+  if (!githubToken) {
+    console.log("Reading the public contribution calendar.");
+    return fetchContributionsHtml(username);
+  }
+
   const query = /* GraphQL */ `
     query ($login: String!) {
       user(login: $login) {
@@ -59,12 +81,30 @@ export const fetchContributions = async (
     body: JSON.stringify({ query, variables: { login: username } }),
   });
 
-  if (!res.ok) throw new Error(await res.text().catch(() => res.statusText));
+  if (!res.ok) {
+    const detail = await res.text();
+    const rateLimited = res.headers.get("x-ratelimit-remaining") === "0"
+      || /rate limit|abuse detection/i.test(detail);
+    if (res.status === 401 || (res.status === 403 && !rateLimited)) {
+      console.warn(`GitHub denied API access (HTTP ${res.status}). Reading the public calendar.`);
+      return fetchContributionsHtml(username);
+    }
+    throw new Error(`GitHub API returned HTTP ${res.status}: ${detail}`);
+  }
 
   const json = (await res.json()) as GraphQLRes;
 
-  if (json.errors?.[0]) throw new Error(json.errors[0].message);
-  if (!json.data) throw new Error("No data returned from GitHub API");
+  if (json.errors?.length) {
+    const details = json.errors.map((error) => error.message).join("\n");
+    if (json.errors.every(isPermissionError)) {
+      console.warn(`Reading the public calendar because GitHub denied API access: ${details}`);
+      return fetchContributionsHtml(username);
+    }
+    throw new Error(details);
+  }
+  if (!json.data?.user) {
+    throw new Error(`No contribution data returned for "${username}"`);
+  }
 
   const weeks =
     json.data.user.contributionsCollection.contributionCalendar.weeks;
@@ -85,33 +125,43 @@ export const fetchContributions = async (
 /**
  * Fetch contribution data by scraping GitHub's public contributions page.
  * No authentication required, but may be rate-limited.
- * Does NOT provide exact contribution counts (only level 0-4).
+ * Only the color level (0–4) is needed to draw each day.
  */
 export const fetchContributionsHtml = async (
   username: string,
 ): Promise<Cell[]> => {
   const res = await fetch(
-    `https://github.com/users/${username}/contributions`,
+    `https://github.com/users/${encodeURIComponent(username)}/contributions`,
     { headers: { "User-Agent": "superprofile" } },
   );
 
-  if (!res.ok) throw new Error(await res.text().catch(() => res.statusText));
+  if (!res.ok) {
+    throw new Error(`GitHub's public contribution calendar returned HTTP ${res.status}`);
+  }
 
   const html = await res.text();
   const cells: { date: string; level: number }[] = [];
-  const re = /data-date="(\d{4}-\d{2}-\d{2})"[^>]*data-level="(\d)"/g;
-  let m: RegExpExecArray | null;
-  while ((m = re.exec(html)) !== null) {
-    cells.push({ date: m[1], level: Number(m[2]) });
+  for (const [tag] of html.matchAll(/<(?:td|rect)\b[^>]*>/gi)) {
+    const date = /\bdata-date=["'](\d{4}-\d{2}-\d{2})["']/.exec(tag);
+    const level = /\bdata-level=["']([0-4])["']/.exec(tag);
+    if (date && level) {
+      cells.push({ date: date[1], level: Number(level[1]) });
+    }
   }
 
-  if (cells.length === 0) throw new Error("No contribution cells found");
+  if (cells.length === 0) {
+    throw new Error("No contribution cells found");
+  }
 
-  const origin = new Date(cells[0].date);
+  // GitHub lists all Sundays first. Sort by date before locating each month's first cell.
+  cells.sort((a, b) => a.date.localeCompare(b.date));
+  const firstDate = new Date(cells[0].date);
+  const dayMs = 86_400_000;
+  const firstSunday = firstDate.getTime() - firstDate.getUTCDay() * dayMs;
 
   return cells.map(({ date, level }) => {
     const d = new Date(date);
-    const days = Math.round((d.getTime() - origin.getTime()) / 86_400_000);
+    const days = (d.getTime() - firstSunday) / dayMs;
     return {
       x: Math.floor(days / 7),
       y: d.getUTCDay(),

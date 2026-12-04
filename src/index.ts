@@ -1,6 +1,6 @@
 import { writeFileSync } from "node:fs";
 import { PNG } from "pngjs";
-import { fetchContributions, fetchContributionsHtml } from "./fetchContributions";
+import { fetchContributions } from "./fetchContributions";
 import { processImage } from "./imageProcessor";
 import { generateColorFillSvg } from "./renderers/colorFill";
 import { generateImageClipSvg } from "./renderers/imageClip";
@@ -16,15 +16,7 @@ const blurSigma = blur.enabled ? blur.sigma : 0;
 
 console.log(`📡 Fetching contribution data for "${github.username}"...`);
 
-let cells;
-if (github.token) {
-  cells = await fetchContributions(github.username, github.token);
-} else {
-  console.log("   (no token — using HTML scraping, data precision limited)");
-  console.log("   Set token in config.yml for exact contribution counts");
-  cells = await fetchContributionsHtml(github.username);
-}
-
+const cells = await fetchContributions(github.username, github.token);
 const grid = cellsToGrid(cells);
 console.log(`✅ Got ${cells.length} cells (${grid.width} weeks × ${grid.height} days)`);
 

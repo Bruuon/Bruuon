@@ -16,12 +16,12 @@ export type Config = {
 };
 
 const defaults: Config = {
-  github: { username: "platane", token: "" },
-  image: { path: "" },
+  github: { username: "Bruuon", token: "" },
+  image: { path: "img/dinner.png" },
   blur: { enabled: true, sigma: 1.2 },
   output: {
     file: "output.svg",
-    render_mode: "colorFill",
+    render_mode: "imageClip",
     cell_size: 12,
     cell_gap: 2,
     transition_ms: 1500,

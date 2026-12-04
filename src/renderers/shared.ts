@@ -95,11 +95,24 @@ export const monthLabelElements = (
   cells: Cell[],
   layout: Layout,
 ): string[] => {
+  // Leave space for a three-letter month name at the 10px label font size.
+  const minSpacing = 22;
+  const labels = getMonthLabels(cells);
+  if (labels.length > 1 && (labels[1].x - labels[0].x) * layout.step < minSpacing) {
+    labels.shift();
+  }
+
   const parts: string[] = [];
-  for (const { x, label } of getMonthLabels(cells)) {
+  let nextLabelX = -Infinity;
+  for (const { x, label } of labels) {
+    const labelX = layout.margin + x * layout.step;
+    if (labelX < nextLabelX) {
+      continue;
+    }
     parts.push(
-      `<text x="${layout.margin + x * layout.step}" y="${layout.margin - 6}" class="ml">${label}</text>`,
+      `<text x="${labelX}" y="${layout.margin - 6}" class="ml">${label}</text>`,
     );
+    nextLabelX = labelX + minSpacing;
   }
   return parts;
 };
